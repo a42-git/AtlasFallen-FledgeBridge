@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "menu_common.h"
+#include "../FledgeDiagnostic/FledgeDiagnostic.h"
 
 #include "font/Hack_Compressed.h"
 
@@ -2887,6 +2888,7 @@ bool MenuCommon::RenderMenu()
 
         if (ImGui::Begin(windowTitle.c_str(), NULL, flags))
         {
+            FledgeDiagnostic::DrawOverlay();
             bool rcasEnabled = false;
 
             if (!_showMipmapCalcWindow && !_showHudlessWindow && !ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow))

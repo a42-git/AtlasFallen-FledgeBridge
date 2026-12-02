@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "Vulkan_Hooks.h"
+#include <FledgeDiagnostic/FledgeDiagnostic.h>
 
 #include <Util.h>
 #include <Config.h>
@@ -118,6 +119,8 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
 {
     LOG_FUNC();
 
+    FledgeDiagnostic::Install();
+
     VkInstanceCreateInfo localCreateInfo {};
     memcpy(&localCreateInfo, pCreateInfo, sizeof(VkInstanceCreateInfo));
 
@@ -165,7 +168,16 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
     VulkanSpoofing::hkvkCreateDevice(physicalDevice, &localCreteInfo, pAllocator, pDevice);
 
+    // Fledge Bridge: device features of the fsr4vk FSR 4 INT8 provider, on the local copy before the real create
+    if (!State::Instance().creatingD3DDevice)
+        FledgeDiagnostic::PrepareDeviceFeatures(physicalDevice, &localCreteInfo);
+
     auto result = o_vkCreateDevice(physicalDevice, &localCreteInfo, pAllocator, pDevice);
+
+    // Capture before the engine creates its images/views, independently of overlay settings.
+    if (result == VK_SUCCESS && pDevice != nullptr)
+        FledgeDiagnostic::CaptureDevice(State::Instance().VulkanInstance, physicalDevice, *pDevice,
+                                        o_vkGetDeviceProcAddr);
 
     if (result == VK_SUCCESS)
         DeferredRelease::DropOwnersExcept((uint64_t) *pDevice);
@@ -218,6 +230,7 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
         DeferredRelease::ReleaseOwner((uint64_t) device);
     }
 
+    FledgeDiagnostic::ForgetDevice(device);
     o_vkDestroyDevice(device, pAllocator);
 }
 
@@ -251,6 +264,7 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     auto result = o_QueuePresentKHR(queue, &localPresentInfo);
+    FledgeDiagnostic::Report();
 
     DeferredRelease::Process();
 
@@ -371,6 +385,10 @@ PFN_vkVoidFunction hkvkGetDeviceProcAddr(VkDevice device, const char* pName)
     {
         return (PFN_vkVoidFunction) hkvkDestroyDevice;
     }
+
+    // Fledge Bridge: image tracking fallback when the driver inline hooks could not be installed.
+    if (auto fledge = FledgeDiagnostic::DeviceProcOverride(pName))
+        return fledge;
 
     auto result = VulkanSpoofing::hkvkGetDeviceProcAddr(orgFunc, pName);
     if (result != VK_NULL_HANDLE)

@@ -2103,6 +2103,25 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         spdlog::info("");
         CheckQuirks();
 
+        // Fledge Bridge: the fsr4vk provider writes fsr4vk-provider-*.log when the environment variable FSR4_VK_LOG exists, even when it
+        // is empty (setx FSR4_VK_LOG "" leaves an empty variable, it does not delete it). Like the FSR4 watermark variable below, the
+        // check is for existence only, so removal is the way to switch it off. Done before the provider DLL is loaded, unless the INI
+        // key Fsr4VkProviderLog=1 asks for the logs.
+        if (_wcsicmp(Util::ExePath().filename().c_str(), L"AtlasFallen (VK).exe") == 0)
+        {
+            wchar_t fledgeIni[MAX_PATH] {};
+            const DWORD fledgeLen = GetModuleFileNameW(nullptr, fledgeIni, MAX_PATH);
+            wchar_t* fledgeSlash = (fledgeLen > 0 && fledgeLen < MAX_PATH) ? wcsrchr(fledgeIni, L'\\') : nullptr;
+
+            if (fledgeSlash != nullptr && (fledgeSlash - fledgeIni) + _countof(L"OptiScaler.ini") < MAX_PATH &&
+                wcscpy_s(fledgeSlash + 1, MAX_PATH - (fledgeSlash + 1 - fledgeIni), L"OptiScaler.ini") == 0 &&
+                GetPrivateProfileIntW(L"FledgeBridge", L"Fsr4VkProviderLog", 0, fledgeIni) == 0)
+            {
+                Util::SetFlagEnvVar(L"FSR4_VK_LOG", false);
+                Util::SetFlagEnvVar(L"FSR4_VK_LOG_PATH", false);
+            }
+        }
+
         // Check for working mode and attach hooks
         spdlog::info("");
         CheckWorkingMode();
@@ -2173,6 +2192,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                 LOG_WARN("nvngx.dll not found! - disabling spoofing");
                 Config::Instance()->DxgiSpoofing.set_volatile_value(false);
             }
+        }
+
+        // Fledge Bridge: avoid competing FSR2 hooks in Atlas Fallen Vulkan.
+        if (_wcsicmp(Util::ExePath().filename().c_str(), L"AtlasFallen (VK).exe") == 0)
+        {
+            Config::Instance()->EnableFsr2Inputs.set_volatile_value(false);
+            Config::Instance()->UseFsr2Inputs.set_volatile_value(false);
+            Config::Instance()->Fsr2Pattern.set_volatile_value(false);
         }
 
         if (Config::Instance()->EnableFsr2Inputs.value_or_default())

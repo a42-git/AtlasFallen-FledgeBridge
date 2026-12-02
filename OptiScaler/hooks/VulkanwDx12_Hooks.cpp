@@ -3,6 +3,7 @@
 #include <deque>
 
 #include "VulkanwDx12_Hooks.h"
+#include <FledgeDiagnostic/FledgeDiagnostic.h>
 
 #include <State.h>
 #include <Config.h>
@@ -1118,6 +1119,7 @@ void Vulkan_wDx12::hk_vkCmdPipelineBarrier(VkCommandBuffer commandBuffer, VkPipe
     LOG_DEBUG("cmdBuffer: {:X}", (size_t) cmdBuffer);
 #endif
 
+    FledgeDiagnostic::ObserveBarriers(cmdBuffer, srcStageMask, dstStageMask, imageMemoryBarrierCount, pImageMemoryBarriers);
     o_vkCmdPipelineBarrier(cmdBuffer, srcStageMask, dstStageMask, dependencyFlags, memoryBarrierCount, pMemoryBarriers,
                            bufferMemoryBarrierCount, pBufferMemoryBarriers, imageMemoryBarrierCount,
                            pImageMemoryBarriers);
@@ -1568,6 +1570,7 @@ void Vulkan_wDx12::hk_vkCmdPipelineBarrier2(VkCommandBuffer commandBuffer, const
     LOG_DEBUG("cmdBuffer: {:X}", (size_t) cmdBuffer);
 #endif
 
+    FledgeDiagnostic::ObserveBarriers2(cmdBuffer, pDependencyInfo);
     o_vkCmdPipelineBarrier2(cmdBuffer, pDependencyInfo);
 }
 
@@ -2786,6 +2789,7 @@ void Vulkan_wDx12::hk_vkCmdPipelineBarrier2KHR(VkCommandBuffer commandBuffer, co
     LOG_DEBUG("cmdBuffer: {:X}", (size_t) cmdBuffer);
 #endif
 
+    FledgeDiagnostic::ObserveBarriers2(cmdBuffer, pDependencyInfo);
     o_vkCmdPipelineBarrier2KHR(cmdBuffer, pDependencyInfo);
 }
 

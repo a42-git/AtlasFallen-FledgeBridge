@@ -1,7 +1,7 @@
 # Fledge Bridge for Atlas Fallen (Vulkan)
 
-**DLSS, XeSS and FSR 2.2 / 3.1 / 4 for the Vulkan version of Atlas Fallen**, plus SMAA, a sharpening slider, a jitter strength slider,
-a live render scale and fixes for hair, foliage, texture sharpness, particles and motion blur.
+**DLSS 2-4.5, XeSS 2 and FSR 2.1/2.2/3.1/4.0/4.1 for the Vulkan version of Atlas Fallen**, plus No AA and SMAA, a sharpening slider, a jitter strength slider,
+a live render scale and fixes for jitter, hair, foliage, texture sharpness, particles and motion blur.
 
 Unofficial, single player only. Works with `AtlasFallen (VK).exe` only (the DX12 version is not touched).
 

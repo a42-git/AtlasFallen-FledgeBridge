@@ -4,6 +4,7 @@
 #include <proxies/FfxApi_Proxy.h>
 #include "FSR31Feature_Vk.h"
 #include <fsr4/FSR4DriverVk.h>
+#include <FledgeDiagnostic/FledgeDiagnostic.h>
 
 #include "nvsdk_ngx_vk.h"
 
@@ -24,7 +25,8 @@ static inline FfxApiResourceDescription ffxApiGetImageResourceDescriptionVKLocal
         resourceDescription.usage |= FFX_API_RESOURCE_USAGE_UAV;
 
     // depth use
-    if ((vkResource->Resource.ImageViewInfo.SubresourceRange.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) > 0 || depth)
+    if ((vkResource->Resource.ImageViewInfo.SubresourceRange.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) > 0 ||
+        (depth && vkResource->Resource.ImageViewInfo.Format != VK_FORMAT_R32_SFLOAT)) // colour-format scratch depth stays a plain R32_FLOAT
         resourceDescription.usage |= FFX_API_RESOURCE_USAGE_DEPTHTARGET;
 
     if ((vkResource->Resource.ImageViewInfo.SubresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) > 0)
@@ -54,6 +56,12 @@ FSR31FeatureVk::FSR31FeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InP
     // FSR 4 of the driver works without amd_fidelityfx_vk.dll
     if (FSR4DriverVk::Init())
         _moduleLoaded = true;
+}
+
+// Fledge Bridge: version id = 0xF5A5CA1E << 32 | major << 22 | minor << 12 | patch; FSR 4 INT8 ids are major 4 and up.
+static bool IsFsr4VkVersionId(uint64_t id)
+{
+    return (id >> 32) == 0xF5A5CA1Eull && ((id & 0xFFFFFFFFull) >> 22) >= 4;
 }
 
 bool FSR31FeatureVk::InitFSR3(const NVSDK_NGX_Parameter* InParameters)
@@ -276,6 +284,20 @@ bool FSR31FeatureVk::InitFSR3(const NVSDK_NGX_Parameter* InParameters)
         ov.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
         ov.versionId = State::Instance().ffxUpscalerVersionIds[Config::Instance()->FfxUpscalerIndex.value_or_default()];
         backendDesc.header.pNext = &ov.header;
+        FledgeDiagnostic::NoteFsrProvider(ov.versionId); // the render-size input copy only runs for the fsr4vk provider
+
+        // FFX version ids all start with 0xF5A5CA1E; only major version 4 and up (FSR 4 INT8) is the fsr4vk provider.
+        // The original FSR 3.x DLL (3.1.x) keeps the descriptor chosen from the DLL version.
+        // the fsr4vk provider only looks for the original Vulkan backend
+        // descriptor, so it gets that one instead of the SDK 2.4 descriptor chosen from the DLL version.
+        if (IsFsr4VkVersionId(ov.versionId))
+        {
+            backendDescOld.header.pNext = &ov.header;
+            _contextDesc.header.pNext = &backendDescOld.header;
+            LOG_INFO("FFX provider version id {:X}: using the original Vulkan backend descriptor (type {}, new type {})",
+                     (unsigned long long) ov.versionId, (unsigned long long) backendDescOld.header.type,
+                     (unsigned long long) backendDesc.header.type);
+        }
 
         ffxCreateContextDescUpscaleVersion upscaleVersion {};
         upscaleVersion.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
@@ -296,6 +318,49 @@ bool FSR31FeatureVk::InitFSR3(const NVSDK_NGX_Parameter* InParameters)
             _configure = driver.configure;
             _dispatch = driver.dispatch;
             _destroyContext = driver.destroyContext;
+        }
+
+        // the fsr4vk provider wants a snapshot of the successful VkDeviceCreateInfo (robustBufferAccess
+        // changes descriptor sizes). It is only sent to providers that answer the query, never to AMD's own FSR 4.
+        struct Fsr4VkQueryLocal
+        {
+            decltype(ffxQueryDescGetVersions::header) header;
+            uint32_t version;
+        };
+        struct Fsr4VkCreateDeviceFeaturesLocal
+        {
+            decltype(ov.header) header;
+            uint32_t enabledFlags;
+            uint32_t apiVersion;
+            uint32_t queueFamilyIndex;
+        };
+        Fsr4VkCreateDeviceFeaturesLocal deviceSnapshot {};
+
+        if (createContext == &FfxApiProxy::VULKAN_CreateContext)
+        {
+            Fsr4VkQueryLocal snapshotQuery {};
+            snapshotQuery.header.type = 0x4653523444455651ull;
+            uint32_t snapshotFlags = 0;
+
+            const bool haveSnapshot = FledgeDiagnostic::DeviceSnapshot(&snapshotFlags);
+            const auto snapshotRet =
+                haveSnapshot ? FfxApiProxy::VULKAN_Query(nullptr, &snapshotQuery.header) : FFX_API_RETURN_OK;
+            LOG_INFO("Device snapshot: have={}, provider query result={}, provider version={}", haveSnapshot,
+                     (int) snapshotRet, snapshotQuery.version);
+
+            if (haveSnapshot && snapshotRet == FFX_API_RETURN_OK && snapshotQuery.version >= 1)
+            {
+                deviceSnapshot.header.type = 0x4653523444455643ull;
+                deviceSnapshot.enabledFlags = snapshotFlags;
+                deviceSnapshot.apiVersion = 0;
+                deviceSnapshot.queueFamilyIndex = UINT32_MAX;
+
+                auto* tail = &_contextDesc.header;
+                while (tail->pNext != nullptr)
+                    tail = tail->pNext;
+                tail->pNext = &deviceSnapshot.header;
+                LOG_INFO("Sent the device snapshot to the FFX provider (robustBufferAccess: {})", snapshotFlags & 1);
+            }
         }
 
         LOG_DEBUG("_createContext!");
@@ -360,8 +425,29 @@ bool FSR31FeatureVk::Evaluate(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Parameter* 
     struct ffxDispatchDescUpscale params = { 0 };
     params.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
 
+    // the fsr4vk provider (version ids 0xF5A5CA1E....) rejects any dispatch flag other than the colour-space
+    // ones, so the debug view flag is not sent to it (the checkbox stays ticked but has no effect there).
+    bool fsr4vkProvider = false;
+    {
+        const auto fsrIndex = Config::Instance()->FfxUpscalerIndex.value_or_default();
+        if (fsrIndex >= 0 && fsrIndex < State::Instance().ffxUpscalerVersionIds.size())
+            fsr4vkProvider = IsFsr4VkVersionId(State::Instance().ffxUpscalerVersionIds[fsrIndex]);
+    }
+
     if (Config::Instance()->FsrDebugView.value_or_default())
-        params.flags = FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
+    {
+        if (!fsr4vkProvider)
+            params.flags = FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
+        else
+        {
+            static bool debugViewNoted = false;
+            if (!debugViewNoted)
+            {
+                debugViewNoted = true;
+                LOG_WARN("FSR debug view is not supported by the fsr4vk provider and is ignored");
+            }
+        }
+    }
 
     if (Config::Instance()->FsrNonLinearPQ.value_or_default())
         params.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_PQ;

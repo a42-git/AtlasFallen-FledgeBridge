@@ -48,8 +48,6 @@ These come from my own testing on one PC (RTX 4070 Ti Super, 4K). Your results m
 
 ![Special K settings used for frame pacing](docs/images/specialk-settings.jpg)
 
-Visible in the screenshot: Framerate Limit on at 60 fps, Graph Measurement "Frame Pace" with "Limiter Delay-to-Limiter Delay", Mode Normal, Drop Late Frames ticked, Auto VRR Mode off, Render Priority "Above Normal", Upgrade Low-Res Timers ticked.
-
 </details>
 
 ## AI usage disclosure
